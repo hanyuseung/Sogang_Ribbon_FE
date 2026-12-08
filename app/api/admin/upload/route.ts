@@ -1,14 +1,29 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { getAdminUserId } from "@/lib/admin-auth";
+import { IMAGE_SPEC, PLACE_IMAGE_BUCKET, type ImageKind } from "@/lib/image-spec";
+import { readWebpInfo } from "@/lib/webp-header";
 
-const BUCKET = "place_img";
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-const MAX_THUMBNAIL_BYTES = 1 * 1024 * 1024;
+// 파일명이 매번 새 UUID라 내용이 바뀌지 않으므로 오래 캐시해도 안전하다 (재방문 egress 절감).
+const CACHE_CONTROL = "31536000";
 
 function getFile(form: FormData, key: string): File | null {
   const value = form.get(key);
   return value instanceof File ? value : null;
+}
+
+/** 실제 바이트 기준으로 WebP 여부, 정확한 해상도, 용량 상한을 검사한다. */
+async function validate(file: File, kind: ImageKind): Promise<string | null> {
+  const spec = IMAGE_SPEC[kind];
+  if (file.size > spec.maxBytes) {
+    return `${kind}: ${spec.maxBytes} bytes 이하만 허용 (현재 ${file.size})`;
+  }
+  const info = readWebpInfo(new Uint8Array(await file.arrayBuffer()));
+  if (!info) return `${kind}: WebP 파일이 아님`;
+  if (info.width !== spec.width || info.height !== spec.height) {
+    return `${kind}: ${spec.width}x${spec.height}만 허용 (현재 ${info.width}x${info.height})`;
+  }
+  return null;
 }
 
 export async function POST(req: Request) {
@@ -29,36 +44,34 @@ export async function POST(req: Request) {
   if (!image || !thumbnail) {
     return NextResponse.json({ error: "image and thumbnail are required" }, { status: 400 });
   }
-  if (image.type !== "image/webp" || thumbnail.type !== "image/webp") {
-    return NextResponse.json({ error: "Only webp is allowed" }, { status: 400 });
-  }
-  if (image.size > MAX_IMAGE_BYTES || thumbnail.size > MAX_THUMBNAIL_BYTES) {
-    return NextResponse.json({ error: "File too large" }, { status: 400 });
-  }
+
+  const invalid = (await validate(image, "main")) ?? (await validate(thumbnail, "thumbnail"));
+  if (invalid) return NextResponse.json({ error: invalid }, { status: 400 });
 
   const supabase = createClient(supabaseUrl, secretKey);
   const id = crypto.randomUUID();
   const imagePath = `places/${id}.webp`;
   const thumbnailPath = `thumbnail/${id}.webp`;
+  const uploadOptions = { contentType: "image/webp", cacheControl: CACHE_CONTROL };
 
   const { error: imageError } = await supabase.storage
-    .from(BUCKET)
-    .upload(imagePath, image, { contentType: "image/webp" });
+    .from(PLACE_IMAGE_BUCKET)
+    .upload(imagePath, image, uploadOptions);
   if (imageError) {
     return NextResponse.json({ error: "Upload failed" }, { status: 500 });
   }
 
   const { error: thumbnailError } = await supabase.storage
-    .from(BUCKET)
-    .upload(thumbnailPath, thumbnail, { contentType: "image/webp" });
+    .from(PLACE_IMAGE_BUCKET)
+    .upload(thumbnailPath, thumbnail, uploadOptions);
   if (thumbnailError) {
     // 본문만 올라간 채로 남지 않도록 정리
-    await supabase.storage.from(BUCKET).remove([imagePath]);
+    await supabase.storage.from(PLACE_IMAGE_BUCKET).remove([imagePath]);
     return NextResponse.json({ error: "Upload failed" }, { status: 500 });
   }
 
   return NextResponse.json({
-    img_url: supabase.storage.from(BUCKET).getPublicUrl(imagePath).data.publicUrl,
-    thumbnail_url: supabase.storage.from(BUCKET).getPublicUrl(thumbnailPath).data.publicUrl,
+    img_url: supabase.storage.from(PLACE_IMAGE_BUCKET).getPublicUrl(imagePath).data.publicUrl,
+    thumbnail_url: supabase.storage.from(PLACE_IMAGE_BUCKET).getPublicUrl(thumbnailPath).data.publicUrl,
   });
 }

@@ -1,9 +1,13 @@
+export type CropArea = { x: number; y: number; width: number; height: number };
+
 type ConvertOptions = {
   maxWidth: number;
   maxHeight?: number;
   quality: number;
-  /** true면 maxWidth × maxHeight를 꽉 채우도록 중앙 크롭 (썸네일용) */
+  /** true면 maxWidth × maxHeight를 꽉 채우도록 크롭 (crop이 없으면 중앙) */
   cover?: boolean;
+  /** 원본 픽셀 기준 크롭 영역. cover와 함께 주면 이 영역을 maxWidth × maxHeight로 맞춘다. */
+  crop?: CropArea;
 };
 
 export async function convertToWebp(file: File, options: ConvertOptions): Promise<Blob> {
@@ -16,7 +20,16 @@ export async function convertToWebp(file: File, options: ConvertOptions): Promis
   let sWidth = bitmap.width;
   let sHeight = bitmap.height;
 
-  if (options.cover && options.maxHeight) {
+  if (options.cover && options.maxHeight && options.crop) {
+    targetWidth = options.maxWidth;
+    targetHeight = options.maxHeight;
+
+    // 관리자가 고른 영역. 원본 경계를 넘지 않도록 보정한다.
+    sx = Math.max(0, Math.min(options.crop.x, bitmap.width - 1));
+    sy = Math.max(0, Math.min(options.crop.y, bitmap.height - 1));
+    sWidth = Math.max(1, Math.min(options.crop.width, bitmap.width - sx));
+    sHeight = Math.max(1, Math.min(options.crop.height, bitmap.height - sy));
+  } else if (options.cover && options.maxHeight) {
     targetWidth = options.maxWidth;
     targetHeight = options.maxHeight;
 
@@ -42,6 +55,7 @@ export async function convertToWebp(file: File, options: ConvertOptions): Promis
     throw new Error("캔버스 컨텍스트를 생성하지 못했어요.");
   }
 
+  ctx.imageSmoothingQuality = "high";
   ctx.drawImage(bitmap, sx, sy, sWidth, sHeight, 0, 0, targetWidth, targetHeight);
   bitmap.close();
 
