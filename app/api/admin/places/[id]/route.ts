@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { revalidateTag } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
 import { getAdminUserId } from "@/lib/admin-auth";
 import { parsePlaceInput } from "@/lib/place-input";
 import { isPlaceImageUrl, removeUnusedPlaceImages } from "@/lib/place-image-storage";
@@ -41,6 +41,8 @@ export async function PUT(
   if (!previous || !place) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
   revalidateTag("places", { expire: 0 });
+  // 어워드 페이지는 빌드 때 만들어 둔 정적 페이지라 따로 갱신해야 옛 사진 URL이 남지 않는다
+  revalidatePath("/award");
   // 사진을 바꿨으면 예전 파일은 버킷에서 지운다
   await removeUnusedPlaceImages([previous.img_url, previous.thumbnail_url]);
 
@@ -60,6 +62,8 @@ export async function DELETE(
   if (!previous || !deleted) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
   revalidateTag("places", { expire: 0 });
+  // 어워드 페이지는 빌드 때 만들어 둔 정적 페이지라 따로 갱신해야 옛 사진 URL이 남지 않는다
+  revalidatePath("/award");
   await removeUnusedPlaceImages([previous.img_url, previous.thumbnail_url]);
 
   return NextResponse.json({ deleted: true });
