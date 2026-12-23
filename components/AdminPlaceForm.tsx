@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
-import { convertToWebp, type CropArea } from "@/lib/image-webp";
+import { resizeForUpload, type CropArea } from "@/lib/image-resize";
 import { IMAGE_SPEC, MAX_SOURCE_BYTES } from "@/lib/image-spec";
 import { Place, PlaceInput } from "@/types/place";
 import AdminPlaceLocation from "@/components/AdminPlaceLocation";
@@ -144,14 +144,14 @@ export default function AdminPlaceForm({ place }: { place?: Place }) {
       setIsUploading(true);
       try {
         const [imageBlob, thumbnailBlob] = await Promise.all([
-          convertToWebp(imageFile, {
+          resizeForUpload(imageFile, {
             maxWidth: IMAGE_SPEC.main.width,
             maxHeight: IMAGE_SPEC.main.height,
             quality: IMAGE_SPEC.main.quality,
             cover: true,
             crop: mainCrop ?? undefined,
           }),
-          convertToWebp(imageFile, {
+          resizeForUpload(imageFile, {
             maxWidth: IMAGE_SPEC.thumbnail.width,
             maxHeight: IMAGE_SPEC.thumbnail.height,
             quality: IMAGE_SPEC.thumbnail.quality,
@@ -161,8 +161,8 @@ export default function AdminPlaceForm({ place }: { place?: Place }) {
         ]);
 
         const uploadBody = new FormData();
-        uploadBody.append("image", imageBlob, "image.webp");
-        uploadBody.append("thumbnail", thumbnailBlob, "thumbnail.webp");
+        uploadBody.append("image", imageBlob, "image");
+        uploadBody.append("thumbnail", thumbnailBlob, "thumbnail");
 
         const uploadRes = await fetch("/api/admin/upload", {
           method: "POST",
@@ -347,8 +347,8 @@ export default function AdminPlaceForm({ place }: { place?: Place }) {
           className="text-xs text-[#7a5965] file:mr-3 file:px-4 file:py-2 file:rounded-full file:border-0 file:bg-[#fff1f6] file:text-[#d6336c] file:text-xs file:font-bold file:cursor-pointer"
         />
         <p className="text-[11px] text-[#7a5965]">
-          JPG·PNG·WebP, {MAX_SOURCE_BYTES / 1024 / 1024}MB 이하. 사진을 고르면 아래에서 대표 이미지(2:1)와
-          썸네일(1:1)로 쓸 영역을 각각 정할 수 있어요. 저장할 때 WebP로 줄여서 올라가요.
+          사진 한 장만 고르면 돼요 (JPG·PNG·WebP, {MAX_SOURCE_BYTES / 1024 / 1024}MB 이하). 대표 이미지와 목록용
+          썸네일은 저장할 때 자동으로 만들어지고, 용량도 자동으로 줄어들어요. 아래에서 보일 영역만 맞춰 주세요.
           {place?.img_url && " 기존 사진을 다시 자르려면 원본 사진을 다시 선택해 주세요."}
         </p>
         {imagePreview && (

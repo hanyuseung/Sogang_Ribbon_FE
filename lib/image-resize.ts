@@ -10,7 +10,7 @@ type ConvertOptions = {
   crop?: CropArea;
 };
 
-export async function convertToWebp(file: File, options: ConvertOptions): Promise<Blob> {
+export async function resizeForUpload(file: File, options: ConvertOptions): Promise<Blob> {
   const bitmap = await createImageBitmap(file);
 
   let targetWidth: number;
@@ -59,12 +59,15 @@ export async function convertToWebp(file: File, options: ConvertOptions): Promis
   ctx.drawImage(bitmap, sx, sy, sWidth, sHeight, 0, 0, targetWidth, targetHeight);
   bitmap.close();
 
-  const blob = await new Promise<Blob | null>((resolve) =>
-    canvas.toBlob(resolve, "image/webp", options.quality)
-  );
-  if (!blob || blob.type !== "image/webp") {
-    throw new Error("webp 변환에 실패했어요.");
-  }
+  // Safari처럼 WebP 인코딩을 못 하는 브라우저는 JPEG로 보낸다.
+  // 어느 쪽이든 서버(app/api/admin/upload)가 규격 WebP로 다시 인코딩한다.
+  const toBlob = (type: string, quality: number) =>
+    new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, quality));
 
-  return blob;
+  const webp = await toBlob("image/webp", options.quality);
+  if (webp && webp.type === "image/webp") return webp;
+
+  const jpeg = await toBlob("image/jpeg", 0.92);
+  if (!jpeg) throw new Error("이미지 변환에 실패했어요.");
+  return jpeg;
 }
