@@ -3,9 +3,11 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
-import { convertToWebp } from "@/lib/image-webp";
+import { resizeForUpload, type CropArea } from "@/lib/image-resize";
+import { IMAGE_SPEC, MAX_SOURCE_BYTES } from "@/lib/image-spec";
 import { Place, PlaceInput } from "@/types/place";
 import AdminPlaceLocation from "@/components/AdminPlaceLocation";
+import AdminImageCropper from "@/components/AdminImageCropper";
 
 type FormState = {
   name: string;
@@ -68,6 +70,8 @@ export default function AdminPlaceForm({ place }: { place?: Place }) {
   const [isUploading, setIsUploading] = useState(false);
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [mainCrop, setMainCrop] = useState<CropArea | null>(null);
+  const [thumbnailCrop, setThumbnailCrop] = useState<CropArea | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -81,6 +85,16 @@ export default function AdminPlaceForm({ place }: { place?: Place }) {
 
   function handleImageChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0] ?? null;
+    if (file && file.size > MAX_SOURCE_BYTES) {
+      e.target.value = "";
+      setImageFile(null);
+      setImagePreview(null);
+      setError(`사진은 ${MAX_SOURCE_BYTES / 1024 / 1024}MB 이하만 올릴 수 있어요.`);
+      return;
+    }
+    setError("");
+    setMainCrop(null);
+    setThumbnailCrop(null);
     setImageFile(file);
     setImagePreview(file ? URL.createObjectURL(file) : null);
   }
@@ -130,25 +144,35 @@ export default function AdminPlaceForm({ place }: { place?: Place }) {
       setIsUploading(true);
       try {
         const [imageBlob, thumbnailBlob] = await Promise.all([
-          convertToWebp(imageFile, { maxWidth: 1200, quality: 0.8 }),
-          convertToWebp(imageFile, {
-            maxWidth: 160,
-            maxHeight: 160,
-            quality: 0.75,
+          resizeForUpload(imageFile, {
+            maxWidth: IMAGE_SPEC.main.width,
+            maxHeight: IMAGE_SPEC.main.height,
+            quality: IMAGE_SPEC.main.quality,
             cover: true,
+            crop: mainCrop ?? undefined,
+          }),
+          resizeForUpload(imageFile, {
+            maxWidth: IMAGE_SPEC.thumbnail.width,
+            maxHeight: IMAGE_SPEC.thumbnail.height,
+            quality: IMAGE_SPEC.thumbnail.quality,
+            cover: true,
+            crop: thumbnailCrop ?? undefined,
           }),
         ]);
 
         const uploadBody = new FormData();
-        uploadBody.append("image", imageBlob, "image.webp");
-        uploadBody.append("thumbnail", thumbnailBlob, "thumbnail.webp");
+        uploadBody.append("image", imageBlob, "image");
+        uploadBody.append("thumbnail", thumbnailBlob, "thumbnail");
 
         const uploadRes = await fetch("/api/admin/upload", {
           method: "POST",
           headers: { Authorization: `Bearer ${session.access_token}` },
           body: uploadBody,
         });
-        if (!uploadRes.ok) throw new Error("upload failed");
+        if (!uploadRes.ok) {
+          const body = (await uploadRes.json().catch(() => null)) as { error?: string } | null;
+          throw new Error(body?.error ?? "upload failed");
+        }
 
         const uploaded = (await uploadRes.json()) as {
           img_url: string;
@@ -156,10 +180,11 @@ export default function AdminPlaceForm({ place }: { place?: Place }) {
         };
         imgUrl = uploaded.img_url;
         thumbnailUrl = uploaded.thumbnail_url;
-      } catch {
+      } catch (err) {
         setIsUploading(false);
         setIsSubmitting(false);
-        setError("이미지 업로드에 실패했어요. 잠시 후 다시 시도해 주세요.");
+        const detail = err instanceof Error && err.message !== "upload failed" ? ` (${err.message})` : "";
+        setError(`이미지 업로드에 실패했어요. 잠시 후 다시 시도해 주세요.${detail}`);
         return;
       }
       setIsUploading(false);
@@ -305,25 +330,52 @@ export default function AdminPlaceForm({ place }: { place?: Place }) {
 
       <div className="flex flex-col gap-1.5">
         <label htmlFor="place-image" className={labelClass}>식당 사진</label>
-        {(imagePreview ?? place?.img_url) && (
+        {!imagePreview && place?.img_url && (
           // eslint-disable-next-line @next/next/no-img-element
           <img
-            src={imagePreview ?? place?.img_url ?? undefined}
-            alt="이미지 미리보기"
-            className="w-full h-[160px] object-cover rounded-xl border border-[#f3d5df] bg-[#fff8fb]"
+            src={place.img_url}
+            alt="현재 대표 이미지"
+            className="w-full aspect-[2/1] object-cover rounded-xl border border-[#f3d5df] bg-[#fff8fb]"
           />
         )}
         <input
           id="place-image"
           type="file"
-          accept="image/*"
+          accept="image/jpeg,image/png,image/webp"
           disabled={isSubmitting || isDeleting}
           onChange={handleImageChange}
           className="text-xs text-[#7a5965] file:mr-3 file:px-4 file:py-2 file:rounded-full file:border-0 file:bg-[#fff1f6] file:text-[#d6336c] file:text-xs file:font-bold file:cursor-pointer"
         />
         <p className="text-[11px] text-[#7a5965]">
-          사진을 선택하면 카드와 상세 페이지에 맞게 자동으로 준비돼요.
+          사진 한 장만 고르면 돼요 (JPG·PNG·WebP, {MAX_SOURCE_BYTES / 1024 / 1024}MB 이하). 대표 이미지와 목록용
+          썸네일은 저장할 때 자동으로 만들어지고, 용량도 자동으로 줄어들어요. 아래에서 보일 영역만 맞춰 주세요.
+          {place?.img_url && " 기존 사진을 다시 자르려면 원본 사진을 다시 선택해 주세요."}
         </p>
+        {imagePreview && (
+          <div key={imagePreview} className="mt-2 flex flex-col gap-5">
+            <AdminImageCropper
+              src={imagePreview}
+              aspect={IMAGE_SPEC.main.width / IMAGE_SPEC.main.height}
+              title="대표 이미지 (2:1)"
+              description="메인 배너 · 어워드 · 상세 페이지"
+              outputWidth={IMAGE_SPEC.main.width}
+              disabled={isSubmitting}
+              onChange={setMainCrop}
+            />
+            <AdminImageCropper
+              src={imagePreview}
+              aspect={IMAGE_SPEC.thumbnail.width / IMAGE_SPEC.thumbnail.height}
+              title="썸네일 (1:1)"
+              description="목록 카드"
+              outputWidth={IMAGE_SPEC.thumbnail.width}
+              disabled={isSubmitting}
+              onChange={setThumbnailCrop}
+            />
+            <p className="text-[11px] text-[#7a5965]">
+              드래그해서 위치를 옮기고, 아래 막대로 확대할 수 있어요. 격자 안쪽만 저장돼요.
+            </p>
+          </div>
+        )}
       </div>
 
       <div className="flex flex-col gap-1.5">

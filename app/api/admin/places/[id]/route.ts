@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
-import { revalidateTag } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
 import { getAdminUserId } from "@/lib/admin-auth";
 import { parsePlaceInput } from "@/lib/place-input";
+import { isPlaceImageUrl, removeUnusedPlaceImages } from "@/lib/place-image-storage";
 import { deletePlace, getPlaceByIdFresh, updatePlace } from "@/services/place";
 
 export async function GET(
@@ -30,12 +31,20 @@ export async function PUT(
   if (!input) {
     return NextResponse.json({ error: "name is required" }, { status: 400 });
   }
+  if (!isPlaceImageUrl(input.img_url) || !isPlaceImageUrl(input.thumbnail_url)) {
+    return NextResponse.json({ error: "invalid image url" }, { status: 400 });
+  }
 
   const { id } = await params;
+  const previous = await getPlaceByIdFresh(id);
   const place = await updatePlace(id, input);
-  if (!place) return NextResponse.json({ error: "Not found" }, { status: 404 });
+  if (!previous || !place) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
   revalidateTag("places", { expire: 0 });
+  // 어워드 페이지는 빌드 때 만들어 둔 정적 페이지라 따로 갱신해야 옛 사진 URL이 남지 않는다
+  revalidatePath("/award");
+  // 사진을 바꿨으면 예전 파일은 버킷에서 지운다
+  await removeUnusedPlaceImages([previous.img_url, previous.thumbnail_url]);
 
   return NextResponse.json(place);
 }
@@ -48,10 +57,14 @@ export async function DELETE(
   if (!adminId) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   const { id } = await params;
+  const previous = await getPlaceByIdFresh(id);
   const deleted = await deletePlace(id);
-  if (!deleted) return NextResponse.json({ error: "Not found" }, { status: 404 });
+  if (!previous || !deleted) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
   revalidateTag("places", { expire: 0 });
+  // 어워드 페이지는 빌드 때 만들어 둔 정적 페이지라 따로 갱신해야 옛 사진 URL이 남지 않는다
+  revalidatePath("/award");
+  await removeUnusedPlaceImages([previous.img_url, previous.thumbnail_url]);
 
   return NextResponse.json({ deleted: true });
 }
